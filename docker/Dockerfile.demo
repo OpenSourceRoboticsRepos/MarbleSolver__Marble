@@ -1,0 +1,61 @@
+# Marble replication demo image (OSRR), layered on the UNMODIFIED upstream Dockerfile.
+#
+# Build (from the repo root; at most 3 compile jobs):
+#   docker build --progress=plain -t osrr/marblesolver__marble:upstream .
+#   docker build --progress=plain -f docker/Dockerfile.demo -t osrr/marblesolver__marble:demo .
+# Run (CPU only, headless, self-terminating):
+#   docker run --rm --cpus=3 --name osrr_marble osrr/marblesolver__marble:demo
+#   -> Python + Julia unit tests, the two simple examples, and the MacMPEC LCQP
+#      benchmark (the 39 problems of the paper's Sec. V-A) comparing
+#      Marble vs LCQPow (open-source baseline of the paper, qpOASES dense)
+#      vs IPOPT + Scholtes relaxation; ends with "[demo] RESULT: PASS|FAIL".
+#   Results are written to /results (mount -v $PWD/out:/results to keep them).
+#
+# Not reproducible here: the paper's robotics problems (hopper, quadrotor gates,
+# rocket catch) are not released, and Gurobi (commercial) is not used; the
+# MacMPEC best-known objectives are used as the "global" reference instead.
+FROM osrr/marblesolver__marble:upstream
+
+ARG JOBS=3
+ENV DEBIAN_FRONTEND=noninteractive
+
+# scipy is needed by the upstream Python test-suite (python/tests) but is not
+# installed by the upstream Dockerfile.
+RUN pip install --no-cache-dir scipy
+
+# ---------------------------------------------------------------------------
+# LCQPow (LGPL-2.1, Hall/Nurkanovic/Diehl) - the open-source baseline of the paper.
+# Its pinned pybind11 submodule (v2.8) does not build for Python 3.13, so the
+# submodule is moved to v2.13.6. MATLAB interface, docs, tests, examples off.
+# ---------------------------------------------------------------------------
+ARG LCQPOW_COMMIT=951ce37
+RUN git clone https://github.com/hallfjonas/LCQPow /opt/LCQPow \
+ && cd /opt/LCQPow && git checkout ${LCQPOW_COMMIT} \
+ && git submodule update --init --recursive \
+ && cd external/pybind11 && git fetch --tags -q && git checkout -q v2.13.6
+# pip cmake is 4.x, which rejects the old cmake_minimum_required() of the osqp/gtest
+# ExternalProjects -> CMAKE_POLICY_VERSION_MINIMUM (honoured by sub-builds via env).
+RUN export CMAKE_POLICY_VERSION_MINIMUM=3.5 && cd /opt/LCQPow && mkdir build && cd build \
+ && cmake .. -DCMAKE_BUILD_TYPE=Release -DBUILD_MATLAB_INTERFACE=OFF \
+       -DBUILD_PYTHON_INTERFACE=ON -DUNIT_TESTS=OFF -DEXAMPLES=OFF -DDOCUMENTATION=OFF \
+       -DPYTHON_EXECUTABLE=$(which python) \
+ && make -j${JOBS}
+
+# ---------------------------------------------------------------------------
+# Julia benchmark environment: Marble.jl (dev, from /marble/julia), MacMPEC.jl
+# (JuMP translations of the MacMPEC AMPL models), JuMPConverter (data readers),
+# JuMP + Ipopt (open-source NLP baseline).
+# ---------------------------------------------------------------------------
+ARG MACMPEC_COMMIT=6e1375a
+RUN git clone https://github.com/blegat/MacMPEC.jl /opt/MacMPEC.jl \
+ && cd /opt/MacMPEC.jl && git checkout ${MACMPEC_COMMIT}
+ENV JULIA_PROJECT=/opt/bench JULIA_NUM_THREADS=1
+RUN mkdir -p /opt/bench && julia -e 'using Pkg; \
+      Pkg.develop([PackageSpec(path="/marble/julia"), PackageSpec(path="/opt/MacMPEC.jl")]); \
+      Pkg.add(["JuMP", "Ipopt", "JuMPConverter", "JSON", "CSV", "DataFrames", "MathOptInterface", "Test"]); \
+      Pkg.precompile(); using Marble, JuMP, Ipopt, JuMPConverter, MacMPEC'
+
+COPY docker/bench /opt/osrr_bench
+COPY docker/run_demo.sh /opt/osrr_bench/run_demo.sh
+RUN chmod +x /opt/osrr_bench/run_demo.sh
+CMD ["/opt/osrr_bench/run_demo.sh"]
