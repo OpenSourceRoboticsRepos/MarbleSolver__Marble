@@ -156,7 +156,8 @@ The PASS criterion is: both test suites pass, at least 20 problems are loaded, a
 ## How to reproduce
 
 ```
-cd /data/ecervera/OSRR/RAL/2026/repos/MarbleSolver__Marble
+git clone -b osrr-replication https://github.com/OpenSourceRoboticsRepos/MarbleSolver__Marble.git
+cd MarbleSolver__Marble
 docker build --progress=plain -t osrr/marblesolver__marble:upstream .
 docker build --progress=plain -f docker/Dockerfile.demo -t osrr/marblesolver__marble:demo .
 docker run --rm --cpus=3 --name osrr_marble -v $PWD/out:/results osrr/marblesolver__marble:demo
